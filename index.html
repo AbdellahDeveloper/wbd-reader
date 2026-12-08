@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WBD Whiteboard Reader</title>
+<meta name="claude:search" content="A browser-based viewer for .wbd whiteboard files saved by interactive flat-panel whiteboard apps. You drop a file in, flip between its pages, and pan and zoom the handwritten ink drawn on a gridded canvas. Works entirely offline in the page; nothing is uploaded.">
+<style>
+:root{--bg:#eef0ec;--bar:#fff;--ink:#1d2321;--mut:#6b7370;--acc:#c2410c;--line:#d5d9d6;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151918;--bar:#1f2422;--ink:#e6ebe8;--mut:#9aa39f;--acc:#fb923c;--line:#333a37;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#151918;--bar:#1f2422;--ink:#e6ebe8;--mut:#9aa39f;--acc:#fb923c;--line:#333a37;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.4 "IBM Plex Sans",system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;background:var(--bar);border-bottom:1px solid var(--line)}
+h1{font:600 15px "IBM Plex Mono",ui-monospace,monospace;margin:0 8px 0 0;letter-spacing:.02em}
+h1 b{color:var(--acc)}
+button,label.btn{font:inherit;background:none;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+#tabs{display:flex;gap:4px;flex-wrap:wrap}
+#info{color:var(--mut);margin-left:auto;font-size:12px}
+#wrap{flex:1;position:relative;overflow:hidden;touch-action:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+#drop{position:absolute;inset:16px;border:2px dashed var(--line);border-radius:12px;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--mut);padding:20px}
+#drop.hide{display:none}
+</style></head><body>
+<header><h1>.wbd <b>reader</b></h1>
+<label class="btn">Open file<input id="f" type="file" accept=".wbd" hidden></label>
+<div id="tabs"></div>
+<button id="fit">Fit</button><button id="grid" class="on">Grid</button>
+<span id="info"></span></header>
+<div id="wrap"><canvas id="c"></canvas><div id="drop">Drop a .wbd whiteboard file here, or use “Open file”.<br>Everything is read locally in your browser.</div></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),cx=cv.getContext('2d');
+let pages=[],cur=0,view={s:1,x:0,y:0},showGrid=true;
+// --- minimal protobuf reader ---
+function parse(u,s=0,e=u.length){const o=[];let i=s;
+  const rv=()=>{let r=0,m=1,c;do{c=u[i++];r+=(c&127)*m;m*=128}while(c>127);return r};
+  while(i<e){const k=rv(),f=Math.floor(k/8),w=k&7;let v;
+    if(w===0)v=rv();else if(w===1){v=[i,i+8];i+=8}else if(w===5){v=[i,i+4];i+=4}
+    else if(w===2){const l=rv();v=[i,i+l];i+=l}else throw Error('bad wire type');
+    o.push({f,w,v})}return o}
+const all=(m,f)=>m.filter(x=>x.f===f),one=(m,f)=>m.find(x=>x.f===f);
+let dv,u8;const f32=v=>dv.getFloat32(v[0],true),str=v=>new TextDecoder().decode(u8.subarray(v[0],v[1]));
+// Skia path: verbs 0 move,1 line,2 quad,3 conic,4 cubic,5 close
+function path(m,bb){const p=new Path2D(),pts=all(m,1).map(x=>{const q=parse(u8,...x.v);return[f32(one(q,1).v),f32(one(q,2).v)]}),
+  vb=one(m,2);if(!vb)return p;let k=0;const W=Math.SQRT1_2,K=4*W/(3*(1+W));
+  for(const x of pts){bb[0]=Math.min(bb[0],x[0]);bb[1]=Math.min(bb[1],x[1]);bb[2]=Math.max(bb[2],x[0]);bb[3]=Math.max(bb[3],x[1])}
+  let last=[0,0];
+  for(let i=vb.v[0];i<vb.v[1];i++){const t=u8[i];
+    if(t===0){last=pts[k++];p.moveTo(...last)}else if(t===1){last=pts[k++];p.lineTo(...last)}
+    else if(t===2){const a=pts[k++],b=pts[k++];p.quadraticCurveTo(...a,...b);last=b}
+    else if(t===3){const a=pts[k++],b=pts[k++];p.bezierCurveTo(last[0]+K*(a[0]-last[0]),last[1]+K*(a[1]-last[1]),b[0]+K*(a[0]-b[0]),b[1]+K*(a[1]-b[1]),...b);last=b}
+    else if(t===4){const a=pts[k++],b=pts[k++],c=pts[k++];p.bezierCurveTo(...a,...b,...c);last=c}
+    else if(t===5)p.closePath()}return p}
+function load(buf){u8=new Uint8Array(buf);dv=new DataView(buf);pages=[];let n=0;
+  for(const pg of all(parse(u8),1)){const pm=parse(u8,...pg.v),items=[],bb=[1e9,1e9,-1e9,-1e9];
+    for(const o of all(pm,4)){const om=parse(u8,...o.v),type=str(one(om,1).v).split('.').pop(),b=parse(u8,...one(om,2).v);
+      const st=parse(u8,...one(b,2).v),col=str(one(st,4).v),a=(one(st,5)?.v??255)/255,wd=one(st,9)?f32(one(st,9).v):2,fill=str(one(st,8).v)==='FILL';
+      const it={col,a,fill,wd,parts:[]};
+      if(fill)for(const s of all(b,3)){const sm=parse(u8,...s.v),pp=one(sm,2);if(pp)it.parts.push({p:path(parse(u8,...pp.v),bb)})}
+      else{const pp=one(b,3);if(pp)it.parts.push({p:path(parse(u8,...pp.v),bb),w:wd});
+        for(const s of all(b,5)){const sm=parse(u8,...s.v);it.parts.push({p:path(parse(u8,...one(sm,2).v),bb),w:f32(one(sm,4).v)})}}
+      items.push(it);n++}
+    pages.push({items,bb})}
+  $('drop').classList.add('hide');$('info').textContent=`${pages.length} page${pages.length>1?'s':''} · ${n} strokes`;
+  $('tabs').innerHTML='';pages.forEach((_,i)=>{const b=document.createElement('button');b.textContent='Page '+(i+1);b.onclick=()=>go(i);$('tabs').append(b)});go(0)}
+function go(i){cur=i;[...$('tabs').children].forEach((b,j)=>b.classList.toggle('on',j===i));fit()}
+function fit(){const p=pages[cur];if(!p)return;const r=cv.getBoundingClientRect(),[x0,y0,x1,y1]=p.bb,pad=40;
+  view.s=Math.min((r.width-pad*2)/(x1-x0||1),(r.height-pad*2)/(y1-y0||1));view.x=(r.width-(x1-x0)*view.s)/2-x0*view.s;view.y=(r.height-(y1-y0)*view.s)/2-y0*view.s;draw()}
+function draw(){const d=devicePixelRatio||1,r=cv.getBoundingClientRect();cv.width=r.width*d;cv.height=r.height*d;
+  cx.setTransform(d,0,0,d,0,0);cx.fillStyle='#fff';cx.fillRect(0,0,r.width,r.height);const p=pages[cur];if(!p)return;
+  cx.setTransform(d*view.s,0,0,d*view.s,d*view.x,d*view.y);
+  if(showGrid){const g=40,X0=Math.floor(-view.x/view.s/g)*g,Y0=Math.floor(-view.y/view.s/g)*g,X1=X0+r.width/view.s+g,Y1=Y0+r.height/view.s+g;
+    if(r.width/view.s/g<400){cx.beginPath();for(let x=X0;x<X1;x+=g){cx.moveTo(x,Y0);cx.lineTo(x,Y1)}for(let y=Y0;y<Y1;y+=g){cx.moveTo(X0,y);cx.lineTo(X1,y)}
+    cx.strokeStyle='#e7e9e8';cx.lineWidth=1/view.s;cx.stroke()}}
+  cx.lineCap=cx.lineJoin='round';
+  for(const it of p.items){cx.globalAlpha=it.a;cx.fillStyle=cx.strokeStyle=it.col;
+    for(const q of it.parts){if(it.fill)cx.fill(q.p);else{cx.lineWidth=q.w;cx.stroke(q.p)}}}cx.globalAlpha=1}
+// --- interaction ---
+let drag=null;const pts=new Map();
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,[e.offsetX,e.offsetY])};
+cv.onpointermove=e=>{if(!pts.has(e.pointerId))return;const o=pts.get(e.pointerId),n=[e.offsetX,e.offsetY];
+  if(pts.size===1){view.x+=n[0]-o[0];view.y+=n[1]-o[1]}
+  else{const [a,b]=[...pts.values()],other=a===o?b:a,d0=Math.hypot(o[0]-other[0],o[1]-other[1]),d1=Math.hypot(n[0]-other[0],n[1]-other[1]);zoom(d1/d0,(n[0]+other[0])/2,(n[1]+other[1])/2)}
+  pts.set(e.pointerId,n);draw()};
+cv.onpointerup=cv.onpointercancel=e=>pts.delete(e.pointerId);
+function zoom(k,x,y){view.x=x-(x-view.x)*k;view.y=y-(y-view.y)*k;view.s*=k}
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),e.offsetX,e.offsetY);draw()},{passive:false});
+$('fit').onclick=fit;$('grid').onclick=()=>{showGrid=!showGrid;$('grid').classList.toggle('on',showGrid);draw()};
+const open=f=>f&&f.arrayBuffer().then(b=>{try{load(b)}catch(err){$('drop').classList.remove('hide');$('drop').textContent='Couldn’t read this file: '+err.message}});
+$('f').onchange=e=>open(e.target.files[0]);
+$('wrap').ondragover=e=>e.preventDefault();$('wrap').ondrop=e=>{e.preventDefault();open(e.dataTransfer.files[0])};
+addEventListener('resize',draw);
+</script></body></html>
